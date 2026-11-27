@@ -16,7 +16,10 @@ Safety:
   - Refuses to run with the system python if chromadb is missing, and
     prints the correct interpreter path instead of a raw traceback.
 
-Usage (MUST use the open-webui venv python, where chromadb lives):
+Runs ON THE OPENWEBUI HOST, not from your workstation: it
+needs the open-webui venv python (where chromadb lives), the local
+vector_db directory, and checks the local systemd user service. Clone
+this repo on the host and run it there:
     ~/.local/share/uv/tools/open-webui/bin/python \
         owui-orphan-vectors-clean.py            # preview
     ~/.local/share/uv/tools/open-webui/bin/python \

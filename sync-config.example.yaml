@@ -2,7 +2,18 @@
 # Copy to sync-config.yaml and fill in your real values.
 # sync-config.yaml is gitignored - it contains your private KB ids.
 
-api_base: http://localhost:8081
+# api_base: http://webui-host.lan:8080  # OpenWebUI default port is 8080
+
+# Path to the OpenWebUI SQLite database, used by the DB-reading scripts
+# (owui-reconcile.py, owui-clean.py). Two forms:
+#   - local path:  ~/.open-webui/webui.db
+#   - ssh spec:    ssh://[user@]host/ABSOLUTE/path/webui.db
+#     (the query runs on the OpenWebUI host over SSH, strictly
+#     read-only; the db never leaves the server. The remote path must
+#     be absolute. See owui_db.py. Requires SSH access to the host.)
+# If webui.db lives on another host, ALWAYS use the ssh form: a stale
+# local copy would silently feed wrong file ids into the state file.
+db_path: ssh://webui-host/home/you/openwebui/webui.db
 
 # Vault root (may be overridden with --vault flag)
 vault_path: ~/Obsidian/MyVault

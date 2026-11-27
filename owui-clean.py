@@ -6,8 +6,11 @@ delete. Only files NOT referenced by any knowledge base, chat, channel or
 note are considered orphans.
 
 Attachments are read directly from the OpenWebUI SQLite database
-(read-only, mode=ro) because the REST API does not expose the
-knowledge->file mapping in this version.
+(strictly read-only; see owui_db.py) because the REST API does not
+expose the knowledge->file mapping in this version. The db may be a
+local path or an ssh://host/ABSOLUTE/path spec: with the ssh form the
+query runs on the OpenWebUI host over SSH and the database never
+leaves the server.
 
 Usage:
     owui-clean.py                       # preview
@@ -17,74 +20,70 @@ Usage:
 """
 
 import argparse
-import sqlite3
 import sys
 from pathlib import Path
 
 import requests
 import yaml
 
+from owui_db import query_rows
+
 DEFAULT_CONFIG = Path(__file__).parent / "sync-config.yaml"
 DEFAULT_TOKEN = Path.home() / ".config" / "obsidian-sync" / "token"
-DB_PATH = Path.home() / "openwebui" / "webui.db"
+DEFAULT_DB = Path.home() / "openwebui" / "webui.db"
 
 
-def db_connect(db_path: Path) -> sqlite3.Connection:
-    """Open the OpenWebUI DB strictly read-only (uri mode=ro)."""
-    return sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-
-
-def kb_attachments(db_path: Path) -> dict[str, list[str]]:
+def kb_attachments(db_spec: str) -> dict[str, list[str]]:
     """knowledge_id -> [file_id, ...] from knowledge_file table."""
-    con = db_connect(db_path)
-    try:
-        rows = con.execute(
-            "SELECT knowledge_id, file_id FROM knowledge_file"
-        ).fetchall()
-    finally:
-        con.close()
+    rows = query_rows(
+        db_spec, "SELECT knowledge_id, file_id FROM knowledge_file"
+    )
     out: dict[str, list[str]] = {}
-    for k, f in rows:
-        out.setdefault(k, []).append(f)
+    for r in rows:
+        out.setdefault(r["knowledge_id"], []).append(r["file_id"])
     return out
 
 
-def protected_file_ids(db_path: Path) -> set[str]:
+def protected_file_ids(db_spec: str) -> set[str]:
     """file_ids referenced by KBs, chats, channels or notes.
 
     Chat attachments live in chat_file (not knowledge_file), so both
     must be checked to avoid deleting files used in chats.
     """
-    con = db_connect(db_path)
     protected: set[str] = set()
     queries = [
-        "SELECT DISTINCT file_id FROM knowledge_file",
-        "SELECT DISTINCT file_id FROM chat_file",
-        "SELECT DISTINCT file_id FROM channel_file",
+        "SELECT DISTINCT file_id AS v FROM knowledge_file",
+        "SELECT DISTINCT file_id AS v FROM chat_file",
+        "SELECT DISTINCT file_id AS v FROM channel_file",
     ]
-    try:
-        # Dynamically check optional tables to stay version-proof
-        tables = {
-            r[0]
-            for r in con.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
-            ).fetchall()
-        }
-        if "note" in tables:
-            note_cols = [r[1] for r in con.execute("PRAGMA table_info(note)").fetchall()]
-            for col in ("file_ids", "files"):
-                if col in note_cols:
-                    queries.append(f"SELECT DISTINCT value FROM json_each(note.{col})")
-                    break
-        for q in queries:
-            try:
-                for (fid,) in con.execute(q).fetchall():
-                    if fid:
-                        protected.add(fid)
-            except sqlite3.OperationalError:
-                pass  # table/column missing in this version - skip
-    finally:
-        con.close()
+    # Dynamically check optional tables to stay version-proof
+    tables = {
+        r["name"]
+        for r in query_rows(
+            db_spec, "SELECT name FROM sqlite_master WHERE type='table'"
+        )
+    }
+    if "note" in tables:
+        # pragma_table_info as a SELECT-able table function (SQLite 3.16+):
+        # the read-only db module refuses bare PRAGMA statements
+        note_cols = [
+            r["name"] for r in query_rows(
+                db_spec, "SELECT name FROM pragma_table_info('note')"
+            )
+        ]
+        for col in ("file_ids", "files"):
+            if col in note_cols:
+                queries.append(
+                    f"SELECT DISTINCT value AS v FROM json_each(note.{col})"
+                )
+                break
+    for q in queries:
+        try:
+            for r in query_rows(db_spec, q):
+                if r["v"]:
+                    protected.add(r["v"])
+        except Exception:
+            pass  # table/column missing in this version - skip
     return protected
 
 
@@ -144,7 +143,10 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     ap.add_argument("--token", type=Path, default=DEFAULT_TOKEN)
-    ap.add_argument("--db", type=Path, default=DB_PATH, help="path to webui.db")
+    ap.add_argument("--db", type=Path, default=None,
+                    help="db spec: local path or ssh://host/abs/path "
+                         "(default: db_path from config, then the "
+                         "conventional local default)")
     ap.add_argument("--apply", action="store_true", help="actually delete (default: preview)")
     ap.add_argument("--kb", action="append", default=[], help="empty this KB id (repeatable)")
     ap.add_argument("--all-kb", action="store_true", help="empty all KBs from the config")
@@ -155,19 +157,24 @@ def main() -> int:
     owui = Owui(base, args.token.read_text().strip())
     apply = args.apply
 
+    # db spec: --db flag wins, then db_path from config, then the
+    # conventional local default (see owui_db.py for the ssh:// form)
+    db_spec = (str(args.db) if args.db else None) \
+        or cfg.get("db_path") or str(DEFAULT_DB)
+
     kb_ids = set(args.kb)
     if args.all_kb:
         kb_ids |= {
             e["knowledge_id"]
             for e in cfg["mapping"]
-            if e.get("knowledge_id")
+            if e.get("knowledge_id") and e["knowledge_id"] != "null"
         }
 
     all_files = {f["id"]: f for f in owui.list_files()}
 
     # Attachment truth comes from the DB (read-only), not the API
-    kb_attach_map = kb_attachments(args.db)
-    protected = protected_file_ids(args.db)
+    kb_attach_map = kb_attachments(db_spec)
+    protected = protected_file_ids(db_spec)
     kb_files_total = sum(len(v) for v in kb_attach_map.values())
 
     # 1. Empty selected KBs (detach via API + delete file)

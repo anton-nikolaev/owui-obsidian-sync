@@ -9,14 +9,19 @@ instead of re-uploading (which would hit DUPLICATE_CONTENT).
 All paths are configurable - nothing about the environment is assumed:
     python3 owui-reconcile.py --vault ~/path/to/vault
     # optional overrides: --config, --state, --db
+
+The db may be a local path or an ssh://host/ABSOLUTE/path spec
+(see owui_db.py): the query runs on the OpenWebUI host over SSH,
+strictly read-only -- the database never leaves the server.
 """
 import argparse
 import hashlib
 import json
-import sqlite3
 from pathlib import Path
 
 import yaml
+
+from owui_db import query_rows
 
 DEFAULT_CONFIG = Path(__file__).parent / "sync-config.yaml"
 DEFAULT_STATE = Path.home() / ".local/state/obsidian-sync/state.json"
@@ -41,8 +46,9 @@ def main() -> int:
                     help="state file (default: state_path from config, "
                          "then the conventional default)")
     ap.add_argument("--db", type=Path, default=None,
-                    help="path to webui.db (default: db_path from config, "
-                         "then the conventional default)")
+                    help="db spec: local path or ssh://host/abs/path "
+                         "(default: db_path from config, then the "
+                         "conventional local default)")
     args = ap.parse_args()
 
     cfg = yaml.safe_load(args.config.read_text())
@@ -50,20 +56,23 @@ def main() -> int:
                   or (Path(cfg["state_path"]).expanduser()
                       if cfg.get("state_path") else None)
                   or DEFAULT_STATE)
-    db = (args.db
-          or (Path(cfg["db_path"]).expanduser() if cfg.get("db_path") else None)
-          or DEFAULT_DB)
+    # --db flag wins, then db_path from config, then the conventional
+    # default. ssh:// specs must stay raw strings: Path() would mangle
+    # them (it collapses the "//" and drops the host part).
+    db = str(args.db) if args.db else None
+    if db is None and cfg.get("db_path"):
+        db = str(cfg["db_path"])
+    db = db or str(DEFAULT_DB)
     vault = args.vault.expanduser().resolve()
 
-    # Read-only connection: never write webui.db from this script
-    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-    # Attached files: content hash -> (file_id, kb_id) - exact match
-    rows = con.execute(
+    # Read-only: never write webui.db, local or remote (see owui_db.py)
+    rows = query_rows(
+        str(db),
         "SELECT f.hash, f.id, kf.knowledge_id "
-        "FROM knowledge_file kf JOIN file f ON f.id = kf.file_id"
-    ).fetchall()
-    con.close()
-    by_hash = {h: (fid, kb) for h, fid, kb in rows if h}
+        "FROM knowledge_file kf JOIN file f ON f.id = kf.file_id",
+    )
+    by_hash = {r["hash"]: (r["id"], r["knowledge_id"])
+               for r in rows if r["hash"]}
 
     state = json.loads(state_file.read_text()) if state_file.exists() else {}
     seeded = 0
