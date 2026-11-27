@@ -1,0 +1,4 @@
+# .gitignore
+sync-config.yaml
+__pycache__/
+*.pyc

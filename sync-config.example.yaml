@@ -1,0 +1,25 @@
+# Example configuration for obsidian-sync.
+# Copy to sync-config.yaml and fill in your real values.
+# sync-config.yaml is gitignored - it contains your private KB ids.
+
+api_base: http://localhost:8081
+
+# Vault root (may be overridden with --vault flag)
+vault_path: ~/Obsidian/MyVault
+
+# Longest matching prefix wins. knowledge_id: "null" = skip intentionally.
+mapping:
+  - prefix: "inbox/"
+    knowledge_id: "00000000-0000-0000-0000-000000000000"
+  - prefix: "notes/"
+    knowledge_id: "00000000-0000-0000-0000-000000000001"
+  - prefix: "notes/clients/"
+    knowledge_id: "00000000-0000-0000-0000-000000000002"
+
+exclude_dirs: ["attachments", "templates"]
+exclude_ext: ["png", "pdf"]
+
+# Paths used by the toolkit scripts (flags override these):
+# db_path: ~/.open-webui/webui.db          # OpenWebUI sqlite
+# vector_db_path: ~/.open-webui/vector_db  # Chroma store
+# state_path: ~/.local/state/obsidian-sync/state.json
